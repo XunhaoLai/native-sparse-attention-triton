@@ -57,6 +57,7 @@ def forward_kernel(
     BLOCK_SIZE_D: tl.constexpr,
     BLOCK_SIZE_H: tl.constexpr,
     BLOCK_SIZE_T: tl.constexpr,
+    BLOCK_SIZE: tl.constexpr,  # logical block size
 ):
     qk_scale = sm_scale * 1.44269504
     # get batch id and head id
@@ -69,7 +70,7 @@ def forward_kernel(
     t_ptr = t_ptr + pid_b * stride_tb + pid_kh * stride_th
     topk_idx = tl.load(t_ptr + off_t * stride_tk, mask=off_t < TOPK, other=-1)
     real_topk = tl.sum(
-        tl.where((topk_idx >= 0) & (topk_idx <= (kv_len - 1) // BLOCK_SIZE_K), 1, 0),
+        tl.where((topk_idx >= 0) & (topk_idx <= (kv_len - 1) // BLOCK_SIZE), 1, 0),
         axis=0,
     )
     # init qkv pointer
@@ -107,7 +108,7 @@ def forward_kernel(
     # sparse attention
     for i in range(real_topk):
         # get current block start index
-        c = tl.load(t_ptr).to(tl.int32) * BLOCK_SIZE_K
+        c = tl.load(t_ptr).to(tl.int32) * BLOCK_SIZE
         t_ptr = t_ptr + stride_tk
         # load k
         k = tl.load(
@@ -115,7 +116,7 @@ def forward_kernel(
         )
         # compute qk
         qk = tl.zeros((BLOCK_SIZE_H, BLOCK_SIZE_K), dtype=tl.float32)
-        qk += tl.where((kv_len > c + off_k)[None, :], 0, float("-inf"))
+        qk += tl.where(((off_k < BLOCK_SIZE) & (kv_len > c + off_k))[None, :], 0, float("-inf"))
         # [BLOCK_SIZE_H, HEAD_DIM] @ [HEAD_DIM, BLOCK_SIZE_K] -> [BLOCK_SIZE_H, BLOCK_SIZE_K]
         qk += tl.dot(q, k) * qk_scale
         # compute m_ij and l_ij
@@ -231,6 +232,7 @@ def topk_sparse_attention_decode(
         BLOCK_SIZE_D=BLOCK_SIZE_D,
         BLOCK_SIZE_H=BLOCK_SIZE_H,
         BLOCK_SIZE_T=BLOCK_SIZE_T,
+        BLOCK_SIZE=block_size,
         num_warps=num_warps,
         num_stages=num_stages,
     )
