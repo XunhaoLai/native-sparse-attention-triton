@@ -72,6 +72,9 @@ def forward_kernel(
         tl.where((topk_idx >= 0) & (topk_idx <= (kv_len - 1) // BLOCK_SIZE_K), 1, 0),
         axis=0,
     )
+    # With no keys there is no softmax support. The output is zero-initialized.
+    if kv_len == 0 or real_topk == 0:
+        return
     # init qkv pointer
     q_ptrs = tl.make_block_ptr(
         base=q_ptr + pid_b * stride_qb + pid_kh * NUM_SHARE_Q_HEADS * stride_qh,
@@ -292,6 +295,7 @@ def torch_topk_sparse_attention_decode(
     )
     attn = attn.masked_fill(~mask.unsqueeze(2), -torch.inf)
     attn = torch.softmax(attn, dim=-1, dtype=torch.float32).to(q.dtype)
+    attn = attn.masked_fill(~mask.unsqueeze(2), 0.0)
     out = torch.einsum(
         "bhqk,bkhd->bqhd", attn, v.repeat_interleave(num_share_q_heads, 2)
     ).squeeze(1)
