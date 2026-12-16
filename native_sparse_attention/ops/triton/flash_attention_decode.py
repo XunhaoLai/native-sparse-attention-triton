@@ -127,6 +127,9 @@ def decode_kernel(
         v_ptrs = tl.advance(v_ptrs, (0, BLOCK_SIZE_K, 0))
     # final scale
     acc_o = acc_o * tl.math.exp2(m_i - lse_i)[:, None]
+    # A sequence without keys has no softmax support: return zeros instead of
+    # propagating the -inf - -inf result above.
+    acc_o = tl.where((kv_len > 0)[:, None], acc_o, 0.0)
     # save output
     o_ptrs = tl.make_block_ptr(
         base=o_ptr + pid_h * stride_oh,
@@ -252,6 +255,7 @@ def torch_attention_decode(
     mask = torch.arange(k_len, device=q.device)[None, :] < seqlens[:, None]
     attn = attn.masked_fill(~mask[:, None, None, :], -torch.inf)
     attn = torch.softmax(attn, dim=-1, dtype=torch.float32).to(q.dtype)
+    attn = attn.masked_fill(~mask[:, None, None, :], 0.0)
     out = torch.einsum(
         "bhqk,bkhd->bqhd", attn, v.repeat_interleave(num_share_q_heads, dim=2)
     ).squeeze(1)
